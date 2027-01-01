@@ -20,17 +20,23 @@
       min-height: 250px;
     }
     canvas { display: block; width: 100%; height: 100%; cursor: pointer; }
-    .bar {
+    .panel {
       padding: 12px 16px;
       border-top: 1px solid #2a2f36;
       background: #181b1f;
       display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 10px 14px;
+      flex-direction: column;
+      gap: 10px;
       font-size: 14px;
     }
-    button {
+    .prompt { color: #f3f4f6; font-weight: 500; }
+    .bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px 10px;
+    }
+    button, select {
       font: inherit;
       color: #e5e7eb;
       background: #22272e;
@@ -38,25 +44,40 @@
       padding: 6px 10px;
       cursor: pointer;
     }
+    select { cursor: default; }
     button.on-red { border-color: #ef4444; color: #fca5a5; }
     button.on-blk { border-color: #d1d5db; color: #ffffff; background: #2f3640; }
-    .readout { font-variant-numeric: tabular-nums; color: #cbd5e1; }
-    #msg { color: #86efac; margin-left: auto; }
+    .readout { font-variant-numeric: tabular-nums; color: #cbd5e1; margin-left: auto; }
+    #msg { color: #cbd5e1; min-height: 1.2em; }
+    #msg.ok { color: #86efac; }
+    #msg.no { color: #fca5a5; }
     @media (max-width: 600px) {
       #canvas-wrap { flex: none; height: 250px; }
-      #msg { margin-left: 0; width: 100%; }
+      .readout { margin-left: 0; width: 100%; }
     }
   </style>
 </head>
 <body>
   <div id="canvas-wrap"></div>
-  <div class="bar">
-    <button type="button" id="pRed" class="on-red">Red +</button>
-    <button type="button" id="pBlk">Black -</button>
-    <span id="pins"></span>
-    <span class="readout" id="val">0.00 V</span>
-    <button type="button" id="next">Next</button>
-    <span id="msg"></span>
+  <div class="panel">
+    <div class="prompt" id="prompt"></div>
+    <div class="bar">
+      <button type="button" id="pRed" class="on-red">Red +</button>
+      <button type="button" id="pBlk">Black -</button>
+      <span id="pins"></span>
+      <span class="readout" id="val">0.00 V</span>
+    </div>
+    <div class="bar">
+      <select id="choice" aria-label="Choose the fault">
+        <option value="">Choose the fault...</option>
+        <option value="open">Open wire between R_OUT and LED_A</option>
+        <option value="short">Shorted LED anode to GND</option>
+        <option value="bypass">Bypassed series resistor</option>
+      </select>
+      <button type="button" id="submit">Submit</button>
+      <button type="button" id="next">Next</button>
+      <span id="msg"></span>
+    </div>
   </div>
 
   <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
@@ -73,31 +94,47 @@
     const FAULTS = [
       {
         id: 'open',
-        text: 'Found it: open wire between R_OUT and LED_A.',
+        question: 'The LED stays off. Why?',
+        proof: '5 V across R_OUT and LED_A means the wire between them is broken.',
         v: { '5V': 5, 'R_IN': 5, 'R_OUT': 5, 'LED_A': 0, 'GND': 0 },
-        pair: ['R_OUT', 'LED_A'],
         glow: 0
       },
       {
         id: 'short',
-        text: 'Found it: LED_A is shorted to GND.',
+        question: 'No light from the LED either. Why?',
+        proof: '0 V at LED_A to GND while R_IN stays at 5 V means LED_A is shorted to ground.',
         v: { '5V': 5, 'R_IN': 5, 'R_OUT': 0, 'LED_A': 0, 'GND': 0 },
-        pair: ['LED_A', 'GND'],
         glow: 0
       },
       {
         id: 'bypass',
-        text: 'Found it: resistor is bypassed (5V hits LED_A).',
+        question: 'The LED is unusually bright. Why?',
+        proof: '0 V across R_IN and R_OUT with 5 V at LED_A to GND means the resistor is bypassed.',
         v: { '5V': 5, 'R_IN': 5, 'R_OUT': 5, 'LED_A': 5, 'GND': 0 },
-        pair: ['R_IN', 'R_OUT'],
         glow: 0.9
       }
     ];
 
-    let faultIdx = 0;
+    let bag = [];
+    let currentFault = FAULTS[0];
     let probe = 'red';
     let redPin = null;
     let blkPin = null;
+
+    function refillBag(excludeId) {
+      const pool = FAULTS.map((f) => f.id).filter((id) => id !== excludeId);
+      for (let i = pool.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [pool[i], pool[j]] = [pool[j], pool[i]];
+      }
+      bag = pool;
+    }
+
+    function pickNextFault() {
+      if (bag.length === 0) refillBag(currentFault ? currentFault.id : null);
+      const nextId = bag.pop();
+      currentFault = FAULTS.find((f) => f.id === nextId) || FAULTS[0];
+    }
 
     const wrap = document.getElementById('canvas-wrap');
     const scene = new THREE.Scene();
@@ -184,12 +221,15 @@
       if (hit) touchPin(hit.object.userData.pin);
     });
 
+    const promptEl = document.getElementById('prompt');
     const pRed = document.getElementById('pRed');
     const pBlk = document.getElementById('pBlk');
     const pinsEl = document.getElementById('pins');
     const valEl = document.getElementById('val');
-    const msgEl = document.getElementById('msg');
+    const choiceEl = document.getElementById('choice');
+    const submitBtn = document.getElementById('submit');
     const nextBtn = document.getElementById('next');
+    const msgEl = document.getElementById('msg');
 
     PIN_NAMES.forEach((name) => {
       const b = document.createElement('button');
@@ -213,34 +253,49 @@
         blkProbeMesh.position.set(x, y + 0.55, z);
         blkProbeMesh.visible = true;
       }
-      update();
+      updateReading();
     }
 
-    function update() {
-      const f = FAULTS[faultIdx];
-      ledMat.emissiveIntensity = f.glow;
+    function updateReading() {
+      ledMat.emissiveIntensity = currentFault.glow;
       if (!redPin || !blkPin) {
         valEl.textContent = '0.00 V';
         return;
       }
-      const v = (f.v[redPin] - f.v[blkPin]).toFixed(2);
+      const v = (currentFault.v[redPin] - currentFault.v[blkPin]).toFixed(2);
       valEl.textContent = `${redPin} - ${blkPin}: ${v} V`;
-
-      const [a, b] = f.pair;
-      const hitPair = (redPin === a && blkPin === b) || (redPin === b && blkPin === a);
-      if (hitPair) {
-        msgEl.textContent = f.text;
-      }
     }
 
-    nextBtn.onclick = () => {
-      faultIdx = (faultIdx + 1) % FAULTS.length;
+    function startRound() {
+      promptEl.textContent = currentFault.question;
       redPin = null;
       blkPin = null;
       redProbeMesh.visible = false;
       blkProbeMesh.visible = false;
+      choiceEl.value = '';
       msgEl.textContent = '';
-      update();
+      msgEl.className = '';
+      updateReading();
+    }
+
+    submitBtn.onclick = () => {
+      if (!choiceEl.value) {
+        msgEl.textContent = 'Pick a fault first.';
+        msgEl.className = 'no';
+        return;
+      }
+      if (choiceEl.value === currentFault.id) {
+        msgEl.textContent = `Correct — ${currentFault.proof}`;
+        msgEl.className = 'ok';
+      } else {
+        msgEl.textContent = 'Not that fault. Measure more pin pairs and try again.';
+        msgEl.className = 'no';
+      }
+    };
+
+    nextBtn.onclick = () => {
+      pickNextFault();
+      startRound();
     };
 
     window.addEventListener('resize', () => {
@@ -249,7 +304,9 @@
       renderer.setSize(wrap.clientWidth, wrap.clientHeight);
     });
 
-    update();
+    pickNextFault();
+    startRound();
+
     (function loop() {
       requestAnimationFrame(loop);
       renderer.render(scene, camera);
